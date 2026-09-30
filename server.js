@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
-const dataDir = path.join(__dirname, 'data');
+const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const dbPath = path.join(dataDir, 'time-tracker.json');
 const pdfCacheDir = path.join(dataDir, 'pdf-cache');
 const uploadDir = path.join(dataDir, 'uploads');
@@ -200,6 +200,19 @@ function applyInvoiceTotals(invoice, db) {
   invoice.totalAmount = totals.totalAmount;
 }
 
+const roundMoney = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+
+function invoicePaymentSummary(invoice, totalAmount) {
+  const payments = Array.isArray(invoice.payments) ? invoice.payments : [];
+  const legacyPaid = invoice.status === 'paid' && payments.length === 0;
+  const amountPaid = legacyPaid
+    ? roundMoney(totalAmount)
+    : roundMoney(payments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0));
+  const balanceDue = roundMoney(Math.max(0, Number(totalAmount || 0) - amountPaid));
+  const status = balanceDue <= 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+  return { payments, amountPaid, balanceDue, status };
+}
+
 function enrich(db) {
   const customersById = Object.fromEntries(db.customers.map(c => [c.id, c]));
   const projectsById = Object.fromEntries(db.projects.map(p => [p.id, p]));
@@ -218,8 +231,10 @@ function enrich(db) {
       const totals = inv.type === 'manual'
         ? manualInvoiceTotals(inv.lineItems || [])
         : invoiceTotals(invoiceEntries, inv.hourlyRate, { noChargeEntryIds: inv.noChargeEntryIds || [], lineItems: inv.lineItems || [] });
+      const paymentSummary = invoicePaymentSummary(inv, totals.totalAmount);
       return {
         ...inv,
+        ...paymentSummary,
         ...invoiceBranding(inv, db),
         type: inv.type || 'time',
         entryIds: inv.entryIds || [],
@@ -338,7 +353,9 @@ function simpleInvoicePdf(invoice, entries) {
   }
   y -= 10;
   add(`Total hours: ${Number(invoice.totalHours || 0).toFixed(2)}`, 360, 11);
-  add(`Total amount: $${Number(invoice.totalAmount || 0).toFixed(2)}`, 360, 12);
+  add(`Invoice total: $${Number(invoice.totalAmount || 0).toFixed(2)}`, 360, 11);
+  add(`Payments: $${Number(invoice.amountPaid || 0).toFixed(2)}`, 360, 11);
+  add(`Balance due: $${Number(invoice.balanceDue || 0).toFixed(2)}`, 360, 12);
   if (invoice.notes) {
     y -= 10;
     add(`Notes: ${truncateText(invoice.notes, 110)}`, 54, 9);
@@ -366,6 +383,9 @@ function simpleInvoicePdf(invoice, entries) {
 
 function invoiceHtmlDocument(invoice, entries) {
   const rows = invoiceRows(invoice, entries);
+  const paymentRows = (invoice.payments || []).map(payment => `
+    <div class="totalRow"><span>Payment ${escapeHtml(formatEastern(payment.date, { dateOnly: true }))}${payment.method ? ` · ${escapeHtml(payment.method)}` : ''}</span><strong>-${formatMoney(payment.amount)}</strong></div>
+  `).join('');
   const companyAddress = invoice.companyAddress
     ? escapeHtml(invoice.companyAddress).replaceAll('\n', '<br>')
     : '';
@@ -653,7 +673,9 @@ function invoiceHtmlDocument(invoice, entries) {
       </div>
       <div class="totals">
         <div class="totalRow"><span>Billable hours</span><strong>${Number(invoice.totalHours || 0).toFixed(2)}</strong></div>
-        <div class="totalRow grand"><span>Total due</span><strong>${formatMoney(invoice.totalAmount)}</strong></div>
+        <div class="totalRow"><span>Invoice total</span><strong>${formatMoney(invoice.totalAmount)}</strong></div>
+        ${paymentRows}
+        <div class="totalRow grand"><span>Balance due</span><strong>${formatMoney(invoice.balanceDue)}</strong></div>
       </div>
     </section>
   </main>
@@ -881,6 +903,7 @@ async function api(req, res) {
         totalHours: totals.totalHours,
         totalAmount: totals.totalAmount,
         status: 'unpaid',
+        payments: [],
         issuedAt: payload.issuedAt ? new Date(payload.issuedAt).toISOString() : now,
         dueDate: payload.dueDate ? String(payload.dueDate) : '',
         notes: String(payload.notes || ''),
@@ -922,6 +945,7 @@ async function api(req, res) {
       totalHours: totals.totalHours,
       totalAmount: totals.totalAmount,
       status: 'unpaid',
+      payments: [],
       issuedAt: payload.issuedAt ? new Date(payload.issuedAt).toISOString() : now,
       dueDate: payload.dueDate ? String(payload.dueDate) : '',
       notes: String(payload.notes || ''),
@@ -998,9 +1022,50 @@ async function api(req, res) {
     if (invoice.type === 'manual' && !(invoice.lineItems || []).length) return bad(res, 'Manual invoices need at least one line item');
     if (invoice.type !== 'manual' && !(invoice.entryIds || []).length && !(invoice.lineItems || []).length) return bad(res, 'Keep at least one time entry or line item on the invoice');
     applyInvoiceTotals(invoice, db);
+    if (payload.status === undefined && (invoice.payments || []).length) {
+      const paymentSummary = invoicePaymentSummary(invoice, invoice.totalAmount);
+      invoice.status = paymentSummary.status;
+      invoice.paidAt = paymentSummary.status === 'paid' ? invoice.payments.at(-1)?.date || new Date().toISOString() : null;
+      setInvoiceEntriesPaidState(db, invoice, invoice.status, invoice.paidAt);
+    }
     invoice.updatedAt = new Date().toISOString();
     await writeDb(db);
     return json(res, 200, enrich(db).invoices.find(i => i.id === invoice.id));
+  }
+
+  const invoicePayment = route.match(/^\/api\/invoices\/([^/]+)\/payments$/);
+  if (method === 'POST' && invoicePayment) {
+    const invoice = db.invoices.find(i => i.id === invoicePayment[1]);
+    if (!invoice) return notFound(res);
+    applyInvoiceTotals(invoice, db);
+    const current = invoicePaymentSummary(invoice, invoice.totalAmount);
+    if (current.balanceDue <= 0) return bad(res, 'Invoice is already paid');
+
+    const amount = roundMoney(payload.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return bad(res, 'Payment amount must be greater than zero');
+    if (amount > current.balanceDue) return bad(res, `Payment cannot exceed the ${formatMoney(current.balanceDue)} balance`);
+
+    const rawPaymentDate = String(payload.date || '').trim();
+    const paymentDate = rawPaymentDate
+      ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(rawPaymentDate) ? `${rawPaymentDate}T12:00:00.000Z` : rawPaymentDate)
+      : new Date();
+    if (Number.isNaN(paymentDate.valueOf())) return bad(res, 'Valid payment date is required');
+    const payment = {
+      id: id(),
+      amount,
+      date: paymentDate.toISOString(),
+      method: String(payload.method || '').trim(),
+      note: String(payload.note || '').trim(),
+      createdAt: new Date().toISOString()
+    };
+    invoice.payments = [...(Array.isArray(invoice.payments) ? invoice.payments : []), payment];
+    const next = invoicePaymentSummary(invoice, invoice.totalAmount);
+    invoice.status = next.status;
+    invoice.paidAt = next.status === 'paid' ? payment.date : null;
+    setInvoiceEntriesPaidState(db, invoice, invoice.status, invoice.paidAt);
+    invoice.updatedAt = new Date().toISOString();
+    await writeDb(db);
+    return json(res, 201, enrich(db).invoices.find(i => i.id === invoice.id));
   }
 
   const invoiceDelete = route.match(/^\/api\/invoices\/([^/]+)$/);
@@ -1087,5 +1152,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, '0.0.0.0', () => {
-  console.log(`Customer Time Tracker running at http://localhost:${port}`);
+  console.log(`Customer Time Tracker running at http://localhost:${server.address().port}`);
 });
