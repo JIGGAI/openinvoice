@@ -41,6 +41,8 @@ h4 { margin: 0 0 12px; color: var(--ink); }
 code { color: #f1d28a; }
 .app { width: min(1240px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 48px; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+.topbarActions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.topbarAddEntry { white-space: nowrap; }
 .topStats { display: flex; gap: 10px; }
 .topStats span, .reportCard { min-width: 120px; padding: 14px 16px; border-radius: 18px; background: rgba(255,255,255,.72); border: 1px solid var(--line); display: grid; gap: 2px; box-shadow: 0 12px 36px rgba(31,41,51,.07); }
 .topStats strong, .reportCard strong { font-size: 1.45rem; color: var(--brand); }
@@ -85,7 +87,7 @@ button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 .dangerText { color: var(--danger); }
 .reportCards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .toast { position: fixed; right: 18px; bottom: 18px; padding: 12px 16px; border-radius: 14px; background: rgba(16,40,32,.96); color: #fffaf0; border: 1px solid rgba(255,255,255,.18); box-shadow: 0 16px 48px rgba(31,41,51,.18); }
-@media (max-width: 900px) { body { grid-template-columns: 1fr; } .sidebar { position: static; height: auto; } .hero, .two, .reportCards, .filters { grid-template-columns: 1fr; } .topbar { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 900px) { body { grid-template-columns: 1fr; } .sidebar { position: static; height: auto; } .hero, .two, .reportCards, .filters { grid-template-columns: 1fr; } .topbar { align-items: flex-start; flex-direction: column; } .topbarActions { width: 100%; justify-content: flex-start; } .topStats { flex-wrap: wrap; } }
 .billBadge { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: .76rem; font-weight: 850; border: 1px solid transparent; }
 .billBadge.unbilled { color: #7c4a03; background: rgba(213,159,58,.16); border-color: rgba(213,159,58,.22); }
 .billBadge.billed { color: #24543b; background: rgba(47,111,78,.14); border-color: rgba(47,111,78,.20); }

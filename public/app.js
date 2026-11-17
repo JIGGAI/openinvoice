@@ -182,8 +182,8 @@ function toLocalInputValue(value) {
 
 function resetManualForm() {
   editingEntryId = null;
-  $('manualTitle').textContent = 'Manual entry';
-  $('manualSubmit').textContent = 'Save entry';
+  $('manualTitle').textContent = 'Add a one-time entry';
+  $('manualSubmit').textContent = 'Save time entry';
   $('manualCancel').hidden = true;
   $('manualProject').value = '';
   $('manualEnd').value = '';
@@ -433,11 +433,21 @@ function showView(view) {
   if (view === 'invoices') renderInvoices();
 }
 
+function openSingleEntryForm() {
+  showView('track');
+  if (editingEntryId) resetManualForm();
+  requestAnimationFrame(() => {
+    $('manualForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('manualProject').focus({ preventScroll: true });
+  });
+}
+
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', "'":'&#39;', '"':'&quot;' }[ch]));
 }
 
 document.querySelectorAll('.navBtn').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));
+$('addEntryBtn').addEventListener('click', openSingleEntryForm);
 
 $('customerForm').addEventListener('submit', async (e) => {
   e.preventDefault();

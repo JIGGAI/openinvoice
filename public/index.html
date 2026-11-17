@@ -32,7 +32,10 @@
         <p class="eyebrow" id="viewEyebrow">Track time</p>
         <h2 id="viewTitle">Customer project timer</h2>
       </div>
-      <div id="topStats" class="topStats"></div>
+      <div class="topbarActions">
+        <button id="addEntryBtn" class="topbarAddEntry" type="button">Add time entry</button>
+        <div id="topStats" class="topStats"></div>
+      </div>
     </header>
 
     <section id="trackView" class="view active">
@@ -61,13 +64,17 @@
 
       <section class="grid two">
         <form id="manualForm" class="panel stack" novalidate>
-          <h3 id="manualTitle">Manual entry</h3>
+          <div>
+            <p class="eyebrow">Completed work</p>
+            <h3 id="manualTitle">Add a one-time entry</h3>
+            <p class="muted noMargin">Log time without running the timer. Enter an end time or the total hours.</p>
+          </div>
           <label>Project / sub-project <select id="manualProject" required></select></label>
-          <label>Start <input id="manualStart" type="datetime-local" required /></label>
-          <label>End <input id="manualEnd" type="datetime-local" /></label>
-          <label>Hours <input id="manualHours" type="number" min="0" step="0.01" placeholder="1.5" /></label>
+          <label>Date &amp; start time <input id="manualStart" type="datetime-local" required /></label>
+          <label>End time (optional) <input id="manualEnd" type="datetime-local" /></label>
+          <label>Total hours (or end time) <input id="manualHours" type="number" min="0" step="0.01" placeholder="1.5" /></label>
           <label>Notes <textarea id="manualNotes" rows="3"></textarea></label>
-          <div class="actions"><button id="manualSubmit" type="submit">Save entry</button><button id="manualCancel" class="ghost subtle" type="button" hidden>Cancel edit</button></div>
+          <div class="actions"><button id="manualSubmit" type="submit">Save time entry</button><button id="manualCancel" class="ghost subtle" type="button" hidden>Cancel edit</button></div>
         </form>
 
         <section class="panel">
