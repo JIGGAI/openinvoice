@@ -1,6 +1,6 @@
 # Customer Time Tracker
 
-Standalone local app for tracking time, customers/projects, invoices, invoice PDFs, and local company invoice branding.
+Standalone local app for tracking time, customers/projects, invoices, partial/full payments, invoice PDFs, and local company invoice branding.
 
 ## Requirements
 
@@ -112,6 +112,7 @@ Back up that file to preserve:
 - time entries
 - invoice records
 - paid/unpaid status
+- invoice payment history and outstanding balances
 - company name, address, and logo data
 
 Backup example:

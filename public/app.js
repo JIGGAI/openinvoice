@@ -2,6 +2,7 @@ let state = null;
 let tick = null;
 let currentView = 'track';
 let editingEntryId = null;
+let paymentInvoiceId = null;
 const selectedInvoiceEntryIds = new Set();
 const noChargeInvoiceEntryIds = new Set();
 
@@ -10,6 +11,11 @@ const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maxim
 const fmtMoney = (value) => `$${money.format(Number(value || 0))}`;
 const fmtHours = (ms) => `${(ms / 36e5).toFixed(2)}h`;
 const fmtDate = (value) => value ? new Date(value).toLocaleDateString() : '';
+const localDateInput = (value = new Date()) => {
+  const date = new Date(value);
+  const offset = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - offset).toISOString().slice(0, 10);
+};
 const fmtClock = (ms) => {
   const total = Math.max(0, Math.floor(ms / 1000));
   const h = String(Math.floor(total / 3600)).padStart(2, '0');
@@ -176,8 +182,8 @@ function toLocalInputValue(value) {
 
 function resetManualForm() {
   editingEntryId = null;
-  $('manualTitle').textContent = 'Manual entry';
-  $('manualSubmit').textContent = 'Save entry';
+  $('manualTitle').textContent = 'Add a one-time entry';
+  $('manualSubmit').textContent = 'Save time entry';
   $('manualCancel').hidden = true;
   $('manualProject').value = '';
   $('manualEnd').value = '';
@@ -313,22 +319,28 @@ function renderInvoices() {
 
   const invoices = state.invoices || [];
   $('invoiceCount').textContent = `${invoices.length} total`;
-  $('invoiceList').innerHTML = invoices.length ? invoices.map(inv => `
+  $('invoiceList').innerHTML = invoices.length ? invoices.map(inv => {
+    const statusLabel = inv.status === 'paid' ? 'Paid' : inv.status === 'partial' ? 'Partially paid' : 'Pending';
+    const paymentHistory = (inv.payments || []).map(payment => `${fmtDate(payment.date)} · ${fmtMoney(payment.amount)}${payment.method ? ` · ${escapeHtml(payment.method)}` : ''}${payment.note ? ` · ${escapeHtml(payment.note)}` : ''}`).join('<br>');
+    return `
     <article class="entry invoiceCard">
       <div>
         <strong>${escapeHtml(inv.number)} · ${escapeHtml(inv.customerName)}</strong>
-        <div class="entryMeta">${inv.type === 'manual' ? `${(inv.lineItems || []).length} manual lines` : `${inv.entryCount} entries`} · ${Number(inv.totalHours || 0).toFixed(2)} billable h · ${fmtMoney(inv.totalAmount)} · <span class="billBadge ${inv.status === 'paid' ? 'paid' : 'billed'}">${inv.status === 'paid' ? 'Paid' : 'Unpaid'}</span></div>
+        <div class="entryMeta">${inv.type === 'manual' ? `${(inv.lineItems || []).length} manual lines` : `${inv.entryCount} entries`} · ${Number(inv.totalHours || 0).toFixed(2)} billable h · ${fmtMoney(inv.totalAmount)} · <span class="billBadge ${inv.status === 'paid' ? 'paid' : inv.status === 'partial' ? 'partial' : 'billed'}">${statusLabel}</span></div>
+        <div class="entryMeta">Paid ${fmtMoney(inv.amountPaid)} · Balance ${fmtMoney(inv.balanceDue)}</div>
         <div class="entryMeta">Issued ${fmtDate(inv.issuedAt)}${inv.dueDate ? ` · Due ${escapeHtml(inv.dueDate)}` : ''}${inv.paidAt ? ` · Paid ${fmtDate(inv.paidAt)}` : ''}</div>
+        ${paymentHistory ? `<div class="entryMeta">Payments:<br>${paymentHistory}</div>` : ''}
         ${inv.notes ? `<div class="entryNotes">${escapeHtml(inv.notes)}</div>` : ''}
       </div>
       <div class="entryActions invoiceActions">
         <a class="button ghost subtle" href="/api/invoices/${inv.id}.html" target="_blank" rel="noopener">Open</a>
         <a class="button ghost subtle" href="/api/invoices/${inv.id}.pdf">PDF</a>
         <a class="button ghost subtle" href="/invoice-edit.html?id=${encodeURIComponent(inv.id)}">Edit</a>
-        <button class="ghost subtle" data-invoice-status="${inv.id}" data-status="${inv.status === 'paid' ? 'unpaid' : 'paid'}">Mark ${inv.status === 'paid' ? 'unpaid' : 'paid'}</button>
+        ${inv.balanceDue > 0 ? `<button class="ghost subtle" data-invoice-payment="${inv.id}">Add payment</button>` : ''}
         <button class="ghost subtle dangerText" data-invoice-delete="${inv.id}">Delete</button>
       </div>
-    </article>`).join('') : '<p class="muted">No invoices yet. Select unbilled entries above to create one.</p>';
+    </article>`;
+  }).join('') : '<p class="muted">No invoices yet. Select unbilled entries above to create one.</p>';
 }
 
 function updateInvoiceSelectionTotal() {
@@ -421,11 +433,21 @@ function showView(view) {
   if (view === 'invoices') renderInvoices();
 }
 
+function openSingleEntryForm() {
+  showView('track');
+  if (editingEntryId) resetManualForm();
+  requestAnimationFrame(() => {
+    $('manualForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('manualProject').focus({ preventScroll: true });
+  });
+}
+
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', "'":'&#39;', '"':'&quot;' }[ch]));
 }
 
 document.querySelectorAll('.navBtn').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));
+$('addEntryBtn').addEventListener('click', openSingleEntryForm);
 
 $('customerForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -588,11 +610,42 @@ $('invoiceList').addEventListener('click', async (e) => {
     await load();
     return;
   }
-  const invoiceId = e.target?.dataset?.invoiceStatus;
-  if (!invoiceId) return;
-  await api(`/api/invoices/${invoiceId}`, { method: 'PATCH', body: JSON.stringify({ status: e.target.dataset.status }) });
-  toast(e.target.dataset.status === 'paid' ? 'Invoice marked paid' : 'Invoice marked unpaid');
-  await load();
+  const paymentId = e.target?.dataset?.invoicePayment;
+  if (!paymentId) return;
+  const invoice = state.invoices.find(inv => inv.id === paymentId);
+  if (!invoice) return toast('Invoice not found');
+  paymentInvoiceId = invoice.id;
+  $('paymentInvoiceTitle').textContent = `${invoice.number} · ${invoice.customerName}`;
+  $('paymentBalance').textContent = `${fmtMoney(invoice.balanceDue)} remaining`;
+  $('paymentAmount').value = Number(invoice.balanceDue || 0).toFixed(2);
+  $('paymentAmount').max = Number(invoice.balanceDue || 0).toFixed(2);
+  $('paymentDate').value = localDateInput();
+  $('paymentMethod').value = '';
+  $('paymentNote').value = '';
+  $('paymentDialog').showModal();
+});
+
+$('cancelPayment').addEventListener('click', () => $('paymentDialog').close());
+$('paymentForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!paymentInvoiceId) return;
+  try {
+    const invoice = await api(`/api/invoices/${paymentInvoiceId}/payments`, {
+      method: 'POST',
+      body: JSON.stringify({
+        amount: $('paymentAmount').value,
+        date: $('paymentDate').value,
+        method: $('paymentMethod').value,
+        note: $('paymentNote').value
+      })
+    });
+    $('paymentDialog').close();
+    paymentInvoiceId = null;
+    toast(invoice.status === 'paid' ? 'Payment added · invoice paid' : 'Payment added');
+    await load();
+  } catch (err) {
+    toast(err.message || 'Could not add payment');
+  }
 });
 
 $('companyLogoFile').addEventListener('change', async (e) => {

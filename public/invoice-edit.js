@@ -1,5 +1,6 @@
 let state = null;
 let invoice = null;
+let editingInvoiceEntryId = null;
 const selectedEntryIds = new Set();
 const noChargeEntryIds = new Set();
 
@@ -22,6 +23,19 @@ async function api(path, options = {}) {
 
 function invoiceId() {
   return new URLSearchParams(location.search).get('id') || '';
+}
+
+function toLocalInputValue(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.valueOf())) return '';
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+  return date.toISOString().slice(0, 16);
+}
+
+function localInputToIso(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? '' : date.toISOString();
 }
 
 function customerForEntry(entry) {
@@ -56,6 +70,83 @@ function lineTotal(lines) {
   return lines.reduce((sum, item) => sum + Number(item.hours || 0) * Number(item.rate || 0), 0);
 }
 
+function invoiceEntryProjects() {
+  return state.projects.filter(project => project.customerId === invoice.customerId && !project.archived);
+}
+
+function fillInvoiceEntryProjects(selectedId = '') {
+  const projects = invoiceEntryProjects();
+  $('invoiceEntryProject').innerHTML = '<option value="">Choose project</option>' + projects.map(project =>
+    `<option value="${project.id}">${escapeHtml(project.displayName || project.projectPath?.join(' / ') || project.name)}</option>`
+  ).join('');
+  $('invoiceEntryProject').value = selectedId || projects[0]?.id || '';
+}
+
+function closeInvoiceEntryEditor() {
+  editingInvoiceEntryId = null;
+  $('invoiceEntryForm').hidden = true;
+  $('invoiceEntryTitle').textContent = 'Add time entry';
+  $('saveInvoiceEntry').textContent = 'Add to invoice';
+}
+
+function openInvoiceEntryEditor(entry = null) {
+  editingInvoiceEntryId = entry?.id || null;
+  fillInvoiceEntryProjects(entry?.projectId || '');
+  $('invoiceEntryTitle').textContent = entry ? 'Edit time entry' : 'Add time entry';
+  $('saveInvoiceEntry').textContent = entry ? 'Save entry changes' : 'Add to invoice';
+  $('invoiceEntryStart').value = toLocalInputValue(entry?.startedAt || new Date());
+  $('invoiceEntryEnd').value = entry ? toLocalInputValue(entry.endedAt) : '';
+  $('invoiceEntryHours').value = entry ? (entry.durationMs / 36e5).toFixed(2) : '';
+  $('invoiceEntryNotes').value = entry?.notes || '';
+  $('invoiceEntryForm').hidden = false;
+  $('invoiceEntryForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function captureInvoiceDraft() {
+  return {
+    companyName: $('companyName').value,
+    logoUrl: $('logoUrl').value,
+    companyAddress: $('companyAddress').value,
+    dueDate: $('dueDate').value,
+    notes: $('notes').value,
+    hourlyRate: $('hourlyRate').value,
+    lineItems: lineItems(),
+    selectedEntryIds: [...selectedEntryIds],
+    noChargeEntryIds: [...noChargeEntryIds]
+  };
+}
+
+function restoreInvoiceDraft(draft, { addedEntryId = '', removedEntryId = '' } = {}) {
+  $('companyName').value = draft.companyName;
+  $('logoUrl').value = draft.logoUrl;
+  $('companyAddress').value = draft.companyAddress;
+  $('dueDate').value = draft.dueDate;
+  $('notes').value = draft.notes;
+  $('hourlyRate').value = draft.hourlyRate;
+  $('lineItems').innerHTML = draft.lineItems.length ? draft.lineItems.map(item => lineTemplate(item)).join('') : lineTemplate();
+  selectedEntryIds.clear();
+  noChargeEntryIds.clear();
+  draft.selectedEntryIds.forEach(entryId => selectedEntryIds.add(entryId));
+  draft.noChargeEntryIds.forEach(entryId => noChargeEntryIds.add(entryId));
+  if (addedEntryId) selectedEntryIds.add(addedEntryId);
+  if (removedEntryId) {
+    selectedEntryIds.delete(removedEntryId);
+    noChargeEntryIds.delete(removedEntryId);
+  }
+  renderEntries();
+  updateTotal();
+}
+
+async function reloadAfterEntryMutation(changes = {}) {
+  const draft = captureInvoiceDraft();
+  state = await api('/api/state');
+  invoice = state.invoices.find(item => item.id === invoice.id);
+  if (!invoice) throw new Error('Invoice not found');
+  render();
+  restoreInvoiceDraft(draft, changes);
+  closeInvoiceEntryEditor();
+}
+
 function eligibleEntries() {
   if (invoice.type === 'manual') return [];
   return state.entries
@@ -73,7 +164,9 @@ function renderEntries() {
     if (!selectedEntryIds.has(id)) noChargeEntryIds.delete(id);
   }
   const entries = eligibleEntries();
-  $('entryList').innerHTML = entries.length ? entries.map(entry => `
+  $('entryList').innerHTML = entries.length ? entries.map(entry => {
+    const attachedToInvoice = entry.invoiceId === invoice.id;
+    return `
     <article class="entry selectable ${selectedEntryIds.has(entry.id) ? 'selected' : ''}">
       <input type="checkbox" data-entry-id="${entry.id}" ${selectedEntryIds.has(entry.id) ? 'checked' : ''} aria-label="Keep entry on invoice" />
       <div>
@@ -81,11 +174,18 @@ function renderEntries() {
         <div class="entryMeta">${new Date(entry.startedAt).toLocaleString()} · ${fmtHours(entry.durationMs)} · ${selectedEntryIds.has(entry.id) ? 'On invoice' : 'Unbilled'}</div>
         ${entry.notes ? `<div class="entryNotes">${escapeHtml(entry.notes)}</div>` : ''}
       </div>
-      <label class="includedToggle">
-        <input type="checkbox" data-no-charge-id="${entry.id}" ${noChargeEntryIds.has(entry.id) ? 'checked' : ''} ${selectedEntryIds.has(entry.id) ? '' : 'disabled'} />
-        Included / no charge
-      </label>
-    </article>`).join('') : '<p class="muted">No eligible time entries for this customer.</p>';
+      <div class="invoiceEntryControls">
+        <label class="includedToggle">
+          <input type="checkbox" data-no-charge-id="${entry.id}" ${noChargeEntryIds.has(entry.id) ? 'checked' : ''} ${selectedEntryIds.has(entry.id) ? '' : 'disabled'} />
+          Included / no charge
+        </label>
+        ${attachedToInvoice ? `<div class="entryActions">
+          <button type="button" class="ghost subtle" data-edit-invoice-entry="${entry.id}">Edit</button>
+          <button type="button" class="ghost subtle dangerText" data-remove-invoice-entry="${entry.id}">Remove</button>
+        </div>` : ''}
+      </div>
+    </article>`;
+  }).join('') : '<p class="muted">No eligible time entries for this customer.</p>';
 }
 
 function updateTotal() {
@@ -128,6 +228,7 @@ async function load() {
   (invoice.entryIds || []).forEach(entryId => selectedEntryIds.add(entryId));
   (invoice.noChargeEntryIds || []).forEach(entryId => noChargeEntryIds.add(entryId));
   render();
+  closeInvoiceEntryEditor();
 }
 
 $('addLine').addEventListener('click', () => {
@@ -146,6 +247,52 @@ $('lineItems').addEventListener('click', (event) => {
 
 $('hourlyRate').addEventListener('input', updateTotal);
 
+$('addInvoiceEntry').addEventListener('click', () => openInvoiceEntryEditor());
+$('cancelInvoiceEntry').addEventListener('click', closeInvoiceEntryEditor);
+
+function syncInvoiceEntryEndFromHours() {
+  const startedAt = new Date($('invoiceEntryStart').value);
+  const hours = Number($('invoiceEntryHours').value || 0);
+  if (Number.isNaN(startedAt.valueOf()) || hours <= 0) return;
+  $('invoiceEntryEnd').value = toLocalInputValue(new Date(startedAt.getTime() + hours * 36e5));
+}
+
+function syncInvoiceEntryHoursFromTimes() {
+  const startedAt = new Date($('invoiceEntryStart').value);
+  const endedAt = new Date($('invoiceEntryEnd').value);
+  if (Number.isNaN(startedAt.valueOf()) || Number.isNaN(endedAt.valueOf()) || endedAt <= startedAt) return;
+  $('invoiceEntryHours').value = ((endedAt - startedAt) / 36e5).toFixed(2);
+}
+
+$('invoiceEntryHours').addEventListener('input', syncInvoiceEntryEndFromHours);
+$('invoiceEntryStart').addEventListener('change', syncInvoiceEntryEndFromHours);
+$('invoiceEntryEnd').addEventListener('change', syncInvoiceEntryHoursFromTimes);
+
+$('invoiceEntryForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    if (!$('invoiceEntryProject').value) return toast('Choose a project');
+    if (!$('invoiceEntryStart').value) return toast('Choose a start time');
+    if (!$('invoiceEntryEnd').value && !Number($('invoiceEntryHours').value || 0)) return toast('Choose an end time or enter hours');
+    const body = JSON.stringify({
+      projectId: $('invoiceEntryProject').value,
+      startedAt: localInputToIso($('invoiceEntryStart').value),
+      endedAt: localInputToIso($('invoiceEntryEnd').value),
+      hours: $('invoiceEntryHours').value,
+      notes: $('invoiceEntryNotes').value
+    });
+    const path = editingInvoiceEntryId
+      ? `/api/invoices/${invoice.id}/entries/${editingInvoiceEntryId}`
+      : `/api/invoices/${invoice.id}/entries`;
+    const isEditing = Boolean(editingInvoiceEntryId);
+    const result = await api(path, { method: isEditing ? 'PATCH' : 'POST', body });
+    await reloadAfterEntryMutation({ addedEntryId: isEditing ? '' : result.entry.id });
+    toast(isEditing ? 'Time entry updated' : 'Time entry added to invoice');
+  } catch (err) {
+    toast(err.message || 'Could not save time entry');
+  }
+});
+
 $('entryList').addEventListener('change', (event) => {
   const entryId = event.target?.dataset?.entryId;
   const noChargeId = event.target?.dataset?.noChargeId;
@@ -161,6 +308,26 @@ $('entryList').addEventListener('change', (event) => {
   }
   renderEntries();
   updateTotal();
+});
+
+$('entryList').addEventListener('click', async (event) => {
+  const editId = event.target?.dataset?.editInvoiceEntry;
+  if (editId) {
+    const entry = state.entries.find(item => item.id === editId && item.invoiceId === invoice.id);
+    return entry ? openInvoiceEntryEditor(entry) : toast('Time entry not found');
+  }
+  const removeId = event.target?.dataset?.removeInvoiceEntry;
+  if (!removeId) return;
+  const entry = state.entries.find(item => item.id === removeId && item.invoiceId === invoice.id);
+  if (!entry) return toast('Time entry not found');
+  if (!confirm('Remove this time entry from the invoice? It will remain saved as unbilled time.')) return;
+  try {
+    await api(`/api/invoices/${invoice.id}/entries/${entry.id}`, { method: 'DELETE' });
+    await reloadAfterEntryMutation({ removedEntryId: entry.id });
+    toast('Time entry removed from invoice');
+  } catch (err) {
+    toast(err.message || 'Could not remove time entry');
+  }
 });
 
 $('saveInvoice').addEventListener('click', async () => {

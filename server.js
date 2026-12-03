@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, 'public');
-const dataDir = path.join(__dirname, 'data');
+const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const dbPath = path.join(dataDir, 'time-tracker.json');
 const pdfCacheDir = path.join(dataDir, 'pdf-cache');
 const uploadDir = path.join(dataDir, 'uploads');
@@ -200,6 +200,67 @@ function applyInvoiceTotals(invoice, db) {
   invoice.totalAmount = totals.totalAmount;
 }
 
+function parseTimeEntry(db, payload = {}, current = {}) {
+  const projectId = String(payload.projectId ?? current.projectId ?? '').trim();
+  const project = db.projects.find(item => item.id === projectId);
+  if (!project) return { error: 'Valid project is required' };
+
+  const startedAt = new Date(payload.startedAt ?? current.startedAt ?? '');
+  if (Number.isNaN(startedAt.valueOf())) return { error: 'Valid start time is required' };
+
+  const suppliedEnd = String(payload.endedAt ?? '').trim();
+  const suppliedHours = Number(payload.hours || 0);
+  let endedAt = suppliedEnd ? new Date(suppliedEnd) : null;
+  if ((!endedAt || Number.isNaN(endedAt.valueOf())) && suppliedHours > 0) {
+    endedAt = new Date(startedAt.getTime() + suppliedHours * 36e5);
+  }
+  if (!suppliedEnd && suppliedHours <= 0 && current.endedAt) {
+    endedAt = new Date(current.endedAt);
+  }
+  if (!endedAt || Number.isNaN(endedAt.valueOf()) || endedAt <= startedAt) {
+    return { error: 'Valid end time or positive hours is required' };
+  }
+
+  return {
+    value: {
+      projectId,
+      project,
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+      durationMs: endedAt - startedAt,
+      notes: payload.notes === undefined ? String(current.notes || '') : String(payload.notes || '')
+    }
+  };
+}
+
+function reconcileInvoiceAfterEntryChange(db, invoice) {
+  applyInvoiceTotals(invoice, db);
+  if ((invoice.payments || []).length) {
+    const summary = invoicePaymentSummary(invoice, invoice.totalAmount);
+    if (summary.amountPaid > roundMoney(invoice.totalAmount)) {
+      return 'Time entry change would reduce the invoice total below recorded payments';
+    }
+    invoice.status = summary.status;
+    invoice.paidAt = summary.status === 'paid' ? invoice.payments.at(-1)?.date || new Date().toISOString() : null;
+  }
+  setInvoiceEntriesPaidState(db, invoice, invoice.status, invoice.paidAt);
+  invoice.updatedAt = new Date().toISOString();
+  return '';
+}
+
+const roundMoney = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+
+function invoicePaymentSummary(invoice, totalAmount) {
+  const payments = Array.isArray(invoice.payments) ? invoice.payments : [];
+  const legacyPaid = invoice.status === 'paid' && payments.length === 0;
+  const amountPaid = legacyPaid
+    ? roundMoney(totalAmount)
+    : roundMoney(payments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0));
+  const balanceDue = roundMoney(Math.max(0, Number(totalAmount || 0) - amountPaid));
+  const status = balanceDue <= 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+  return { payments, amountPaid, balanceDue, status };
+}
+
 function enrich(db) {
   const customersById = Object.fromEntries(db.customers.map(c => [c.id, c]));
   const projectsById = Object.fromEntries(db.projects.map(p => [p.id, p]));
@@ -218,8 +279,10 @@ function enrich(db) {
       const totals = inv.type === 'manual'
         ? manualInvoiceTotals(inv.lineItems || [])
         : invoiceTotals(invoiceEntries, inv.hourlyRate, { noChargeEntryIds: inv.noChargeEntryIds || [], lineItems: inv.lineItems || [] });
+      const paymentSummary = invoicePaymentSummary(inv, totals.totalAmount);
       return {
         ...inv,
+        ...paymentSummary,
         ...invoiceBranding(inv, db),
         type: inv.type || 'time',
         entryIds: inv.entryIds || [],
@@ -338,7 +401,9 @@ function simpleInvoicePdf(invoice, entries) {
   }
   y -= 10;
   add(`Total hours: ${Number(invoice.totalHours || 0).toFixed(2)}`, 360, 11);
-  add(`Total amount: $${Number(invoice.totalAmount || 0).toFixed(2)}`, 360, 12);
+  add(`Invoice total: $${Number(invoice.totalAmount || 0).toFixed(2)}`, 360, 11);
+  add(`Payments: $${Number(invoice.amountPaid || 0).toFixed(2)}`, 360, 11);
+  add(`Balance due: $${Number(invoice.balanceDue || 0).toFixed(2)}`, 360, 12);
   if (invoice.notes) {
     y -= 10;
     add(`Notes: ${truncateText(invoice.notes, 110)}`, 54, 9);
@@ -366,6 +431,9 @@ function simpleInvoicePdf(invoice, entries) {
 
 function invoiceHtmlDocument(invoice, entries) {
   const rows = invoiceRows(invoice, entries);
+  const paymentRows = (invoice.payments || []).map(payment => `
+    <div class="totalRow"><span>Payment ${escapeHtml(formatEastern(payment.date, { dateOnly: true }))}${payment.method ? ` · ${escapeHtml(payment.method)}` : ''}</span><strong>-${formatMoney(payment.amount)}</strong></div>
+  `).join('');
   const companyAddress = invoice.companyAddress
     ? escapeHtml(invoice.companyAddress).replaceAll('\n', '<br>')
     : '';
@@ -653,7 +721,9 @@ function invoiceHtmlDocument(invoice, entries) {
       </div>
       <div class="totals">
         <div class="totalRow"><span>Billable hours</span><strong>${Number(invoice.totalHours || 0).toFixed(2)}</strong></div>
-        <div class="totalRow grand"><span>Total due</span><strong>${formatMoney(invoice.totalAmount)}</strong></div>
+        <div class="totalRow"><span>Invoice total</span><strong>${formatMoney(invoice.totalAmount)}</strong></div>
+        ${paymentRows}
+        <div class="totalRow grand"><span>Balance due</span><strong>${formatMoney(invoice.balanceDue)}</strong></div>
       </div>
     </section>
   </main>
@@ -808,23 +878,14 @@ async function api(req, res) {
   }
 
   if (method === 'POST' && route === '/api/entries') {
-    const projectId = String(payload.projectId || '').trim();
-    if (!db.projects.some(p => p.id === projectId)) return bad(res, 'Valid project is required');
-    const startedAt = payload.startedAt ? new Date(payload.startedAt) : null;
-    const endedAt = payload.endedAt ? new Date(payload.endedAt) : null;
-    const hours = Number(payload.hours || 0);
-    if (!startedAt || Number.isNaN(startedAt.valueOf())) return bad(res, 'Valid start time is required');
-    let finalEndedAt = endedAt;
-    if ((!finalEndedAt || Number.isNaN(finalEndedAt.valueOf())) && hours > 0) {
-      finalEndedAt = new Date(startedAt.getTime() + hours * 36e5);
-    }
-    if (!finalEndedAt || Number.isNaN(finalEndedAt.valueOf()) || finalEndedAt <= startedAt) return bad(res, 'Valid end time or positive hours is required');
+    const parsed = parseTimeEntry(db, payload);
+    if (parsed.error) return bad(res, parsed.error);
     const entry = {
-      id: id(), projectId,
-      startedAt: startedAt.toISOString(), endedAt: finalEndedAt.toISOString(),
-      durationMs: finalEndedAt - startedAt,
-      notes: String(payload.notes || ''), createdAt: new Date().toISOString()
+      id: id(),
+      ...parsed.value,
+      createdAt: new Date().toISOString()
     };
+    delete entry.project;
     db.entries.push(entry);
     await writeDb(db);
     return json(res, 201, entry);
@@ -834,26 +895,11 @@ async function api(req, res) {
   if (method === 'PATCH' && entryPatch) {
     const entry = db.entries.find(e => e.id === entryPatch[1]);
     if (!entry) return notFound(res);
-
-    const projectId = String(payload.projectId || entry.projectId || '').trim();
-    if (!db.projects.some(p => p.id === projectId)) return bad(res, 'Valid project is required');
-
-    const startedAt = payload.startedAt ? new Date(payload.startedAt) : new Date(entry.startedAt);
-    const endedAt = payload.endedAt ? new Date(payload.endedAt) : null;
-    const hours = Number(payload.hours || 0);
-    if (!startedAt || Number.isNaN(startedAt.valueOf())) return bad(res, 'Valid start time is required');
-
-    let finalEndedAt = endedAt;
-    if ((!finalEndedAt || Number.isNaN(finalEndedAt.valueOf())) && hours > 0) {
-      finalEndedAt = new Date(startedAt.getTime() + hours * 36e5);
-    }
-    if (!finalEndedAt || Number.isNaN(finalEndedAt.valueOf()) || finalEndedAt <= startedAt) return bad(res, 'Valid end time or positive hours is required');
-
-    entry.projectId = projectId;
-    entry.startedAt = startedAt.toISOString();
-    entry.endedAt = finalEndedAt.toISOString();
-    entry.durationMs = finalEndedAt - startedAt;
-    entry.notes = String(payload.notes || '');
+    if (entry.invoiceId) return bad(res, 'Edit billed entries from their invoice', 409);
+    const parsed = parseTimeEntry(db, payload, entry);
+    if (parsed.error) return bad(res, parsed.error);
+    Object.assign(entry, parsed.value);
+    delete entry.project;
     entry.updatedAt = new Date().toISOString();
 
     await writeDb(db);
@@ -881,6 +927,7 @@ async function api(req, res) {
         totalHours: totals.totalHours,
         totalAmount: totals.totalAmount,
         status: 'unpaid',
+        payments: [],
         issuedAt: payload.issuedAt ? new Date(payload.issuedAt).toISOString() : now,
         dueDate: payload.dueDate ? String(payload.dueDate) : '',
         notes: String(payload.notes || ''),
@@ -922,6 +969,7 @@ async function api(req, res) {
       totalHours: totals.totalHours,
       totalAmount: totals.totalAmount,
       status: 'unpaid',
+      payments: [],
       issuedAt: payload.issuedAt ? new Date(payload.issuedAt).toISOString() : now,
       dueDate: payload.dueDate ? String(payload.dueDate) : '',
       notes: String(payload.notes || ''),
@@ -998,9 +1046,129 @@ async function api(req, res) {
     if (invoice.type === 'manual' && !(invoice.lineItems || []).length) return bad(res, 'Manual invoices need at least one line item');
     if (invoice.type !== 'manual' && !(invoice.entryIds || []).length && !(invoice.lineItems || []).length) return bad(res, 'Keep at least one time entry or line item on the invoice');
     applyInvoiceTotals(invoice, db);
+    if (payload.status === undefined && (invoice.payments || []).length) {
+      const paymentSummary = invoicePaymentSummary(invoice, invoice.totalAmount);
+      invoice.status = paymentSummary.status;
+      invoice.paidAt = paymentSummary.status === 'paid' ? invoice.payments.at(-1)?.date || new Date().toISOString() : null;
+      setInvoiceEntriesPaidState(db, invoice, invoice.status, invoice.paidAt);
+    }
     invoice.updatedAt = new Date().toISOString();
     await writeDb(db);
     return json(res, 200, enrich(db).invoices.find(i => i.id === invoice.id));
+  }
+
+  const invoiceEntries = route.match(/^\/api\/invoices\/([^/]+)\/entries$/);
+  if (method === 'POST' && invoiceEntries) {
+    const invoice = db.invoices.find(item => item.id === invoiceEntries[1]);
+    if (!invoice) return notFound(res);
+    if (invoice.type === 'manual') return bad(res, 'Manual invoices do not use time entries');
+    const parsed = parseTimeEntry(db, payload);
+    if (parsed.error) return bad(res, parsed.error);
+    if (parsed.value.project.customerId !== invoice.customerId) return bad(res, 'Project must belong to this invoice customer');
+
+    const now = new Date().toISOString();
+    const entry = {
+      id: id(),
+      ...parsed.value,
+      invoiceId: invoice.id,
+      billedAt: now,
+      createdAt: now,
+      updatedAt: now
+    };
+    delete entry.project;
+    db.entries.push(entry);
+    invoice.entryIds = [...new Set([...(invoice.entryIds || []), entry.id])];
+    const paymentError = reconcileInvoiceAfterEntryChange(db, invoice);
+    if (paymentError) return bad(res, paymentError);
+    await writeDb(db);
+    const enriched = enrich(db);
+    return json(res, 201, {
+      entry: enriched.entries.find(item => item.id === entry.id),
+      invoice: enriched.invoices.find(item => item.id === invoice.id)
+    });
+  }
+
+  const invoiceEntry = route.match(/^\/api\/invoices\/([^/]+)\/entries\/([^/]+)$/);
+  if (method === 'PATCH' && invoiceEntry) {
+    const invoice = db.invoices.find(item => item.id === invoiceEntry[1]);
+    if (!invoice) return notFound(res);
+    const entry = db.entries.find(item => item.id === invoiceEntry[2]);
+    if (!entry || entry.invoiceId !== invoice.id || !(invoice.entryIds || []).includes(entry.id)) return notFound(res);
+    const parsed = parseTimeEntry(db, payload, entry);
+    if (parsed.error) return bad(res, parsed.error);
+    if (parsed.value.project.customerId !== invoice.customerId) return bad(res, 'Project must belong to this invoice customer');
+
+    Object.assign(entry, parsed.value);
+    delete entry.project;
+    entry.updatedAt = new Date().toISOString();
+    const paymentError = reconcileInvoiceAfterEntryChange(db, invoice);
+    if (paymentError) return bad(res, paymentError);
+    await writeDb(db);
+    const enriched = enrich(db);
+    return json(res, 200, {
+      entry: enriched.entries.find(item => item.id === entry.id),
+      invoice: enriched.invoices.find(item => item.id === invoice.id)
+    });
+  }
+
+  if (method === 'DELETE' && invoiceEntry) {
+    const invoice = db.invoices.find(item => item.id === invoiceEntry[1]);
+    if (!invoice) return notFound(res);
+    const entry = db.entries.find(item => item.id === invoiceEntry[2]);
+    if (!entry || entry.invoiceId !== invoice.id || !(invoice.entryIds || []).includes(entry.id)) return notFound(res);
+    if ((invoice.entryIds || []).length === 1 && !(invoice.lineItems || []).length) {
+      return bad(res, 'Keep at least one time entry or line item on the invoice');
+    }
+
+    invoice.entryIds = (invoice.entryIds || []).filter(entryId => entryId !== entry.id);
+    invoice.noChargeEntryIds = (invoice.noChargeEntryIds || []).filter(entryId => entryId !== entry.id);
+    delete entry.invoiceId;
+    delete entry.billedAt;
+    delete entry.paidAt;
+    entry.updatedAt = new Date().toISOString();
+    const paymentError = reconcileInvoiceAfterEntryChange(db, invoice);
+    if (paymentError) return bad(res, paymentError);
+    await writeDb(db);
+    const enriched = enrich(db);
+    return json(res, 200, {
+      entry: enriched.entries.find(item => item.id === entry.id),
+      invoice: enriched.invoices.find(item => item.id === invoice.id)
+    });
+  }
+
+  const invoicePayment = route.match(/^\/api\/invoices\/([^/]+)\/payments$/);
+  if (method === 'POST' && invoicePayment) {
+    const invoice = db.invoices.find(i => i.id === invoicePayment[1]);
+    if (!invoice) return notFound(res);
+    applyInvoiceTotals(invoice, db);
+    const current = invoicePaymentSummary(invoice, invoice.totalAmount);
+    if (current.balanceDue <= 0) return bad(res, 'Invoice is already paid');
+
+    const amount = roundMoney(payload.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return bad(res, 'Payment amount must be greater than zero');
+    if (amount > current.balanceDue) return bad(res, `Payment cannot exceed the ${formatMoney(current.balanceDue)} balance`);
+
+    const rawPaymentDate = String(payload.date || '').trim();
+    const paymentDate = rawPaymentDate
+      ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(rawPaymentDate) ? `${rawPaymentDate}T12:00:00.000Z` : rawPaymentDate)
+      : new Date();
+    if (Number.isNaN(paymentDate.valueOf())) return bad(res, 'Valid payment date is required');
+    const payment = {
+      id: id(),
+      amount,
+      date: paymentDate.toISOString(),
+      method: String(payload.method || '').trim(),
+      note: String(payload.note || '').trim(),
+      createdAt: new Date().toISOString()
+    };
+    invoice.payments = [...(Array.isArray(invoice.payments) ? invoice.payments : []), payment];
+    const next = invoicePaymentSummary(invoice, invoice.totalAmount);
+    invoice.status = next.status;
+    invoice.paidAt = next.status === 'paid' ? payment.date : null;
+    setInvoiceEntriesPaidState(db, invoice, invoice.status, invoice.paidAt);
+    invoice.updatedAt = new Date().toISOString();
+    await writeDb(db);
+    return json(res, 201, enrich(db).invoices.find(i => i.id === invoice.id));
   }
 
   const invoiceDelete = route.match(/^\/api\/invoices\/([^/]+)$/);
@@ -1066,9 +1234,10 @@ async function api(req, res) {
 
   const entryDelete = route.match(/^\/api\/entries\/([^/]+)$/);
   if (method === 'DELETE' && entryDelete) {
-    const before = db.entries.length;
-    db.entries = db.entries.filter(e => e.id !== entryDelete[1]);
-    if (db.entries.length === before) return notFound(res);
+    const entry = db.entries.find(item => item.id === entryDelete[1]);
+    if (!entry) return notFound(res);
+    if (entry.invoiceId) return bad(res, 'Remove billed entries from their invoice', 409);
+    db.entries = db.entries.filter(item => item.id !== entry.id);
     await writeDb(db);
     return json(res, 200, { ok: true });
   }
@@ -1087,5 +1256,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, '0.0.0.0', () => {
-  console.log(`Customer Time Tracker running at http://localhost:${port}`);
+  console.log(`Customer Time Tracker running at http://localhost:${server.address().port}`);
 });
