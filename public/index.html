@@ -32,7 +32,10 @@
         <p class="eyebrow" id="viewEyebrow">Track time</p>
         <h2 id="viewTitle">Customer project timer</h2>
       </div>
-      <div id="topStats" class="topStats"></div>
+      <div class="topbarActions">
+        <button id="addEntryBtn" class="topbarAddEntry" type="button">Add time entry</button>
+        <div id="topStats" class="topStats"></div>
+      </div>
     </header>
 
     <section id="trackView" class="view active">
@@ -61,13 +64,17 @@
 
       <section class="grid two">
         <form id="manualForm" class="panel stack" novalidate>
-          <h3 id="manualTitle">Manual entry</h3>
+          <div>
+            <p class="eyebrow">Completed work</p>
+            <h3 id="manualTitle">Add a one-time entry</h3>
+            <p class="muted noMargin">Log time without running the timer. Enter an end time or the total hours.</p>
+          </div>
           <label>Project / sub-project <select id="manualProject" required></select></label>
-          <label>Start <input id="manualStart" type="datetime-local" required /></label>
-          <label>End <input id="manualEnd" type="datetime-local" /></label>
-          <label>Hours <input id="manualHours" type="number" min="0" step="0.01" placeholder="1.5" /></label>
+          <label>Date &amp; start time <input id="manualStart" type="datetime-local" required /></label>
+          <label>End time (optional) <input id="manualEnd" type="datetime-local" /></label>
+          <label>Total hours (or end time) <input id="manualHours" type="number" min="0" step="0.01" placeholder="1.5" /></label>
           <label>Notes <textarea id="manualNotes" rows="3"></textarea></label>
-          <div class="actions"><button id="manualSubmit" type="submit">Save entry</button><button id="manualCancel" class="ghost subtle" type="button" hidden>Cancel edit</button></div>
+          <div class="actions"><button id="manualSubmit" type="submit">Save time entry</button><button id="manualCancel" class="ghost subtle" type="button" hidden>Cancel edit</button></div>
         </form>
 
         <section class="panel">
@@ -229,6 +236,26 @@
         </div>
         <div id="invoiceList" class="entries"></div>
       </section>
+
+      <dialog id="paymentDialog" class="paymentDialog">
+        <form id="paymentForm" method="dialog" class="stack">
+          <div>
+            <p class="eyebrow">Record payment</p>
+            <h3 id="paymentInvoiceTitle">Invoice payment</h3>
+            <p id="paymentBalance" class="muted noMargin"></p>
+          </div>
+          <div class="paymentFields">
+            <label>Amount <input id="paymentAmount" type="number" min="0.01" step="0.01" required /></label>
+            <label>Date <input id="paymentDate" type="date" required /></label>
+            <label>Method <input id="paymentMethod" placeholder="Check, ACH, card…" /></label>
+          </div>
+          <label>Note <textarea id="paymentNote" rows="2" placeholder="Optional reference or note"></textarea></label>
+          <div class="entryActions invoiceActions">
+            <button id="cancelPayment" type="button" class="ghost subtle">Cancel</button>
+            <button type="submit">Add payment</button>
+          </div>
+        </form>
+      </dialog>
 
     </section>
 

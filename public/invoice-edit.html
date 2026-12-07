@@ -56,10 +56,32 @@
     </section>
 
     <section id="entriesPanel" class="panel stack">
-      <div>
-        <h3>Time entries</h3>
-        <p class="muted noMargin">Unchecked rows are removed from the invoice and become unbilled. Checked no-charge rows stay visible but add $0.</p>
+      <div class="sectionHead wrap">
+        <div>
+          <h3>Time entries</h3>
+          <p class="muted noMargin">Add or edit invoice time directly. Removing an entry keeps it saved as unbilled time.</p>
+        </div>
+        <button id="addInvoiceEntry" type="button" class="ghost subtle">Add time entry</button>
       </div>
+      <form id="invoiceEntryForm" class="invoiceEntryEditor stack" hidden>
+        <div class="sectionHead wrap">
+          <div>
+            <p class="eyebrow">Invoice time</p>
+            <h4 id="invoiceEntryTitle">Add time entry</h4>
+          </div>
+          <button id="cancelInvoiceEntry" type="button" class="ghost subtle">Cancel</button>
+        </div>
+        <div class="invoiceEntryFields">
+          <label>Project / sub-project <select id="invoiceEntryProject" required></select></label>
+          <label>Date &amp; start time <input id="invoiceEntryStart" type="datetime-local" required /></label>
+          <label>End time <input id="invoiceEntryEnd" type="datetime-local" /></label>
+          <label>Total hours <input id="invoiceEntryHours" type="number" min="0" step="0.01" placeholder="1.5" /></label>
+        </div>
+        <label>Notes <textarea id="invoiceEntryNotes" rows="3"></textarea></label>
+        <div class="actions compact">
+          <button id="saveInvoiceEntry" type="submit">Add to invoice</button>
+        </div>
+      </form>
       <div id="entryList" class="entries selectableEntries"></div>
     </section>
 
